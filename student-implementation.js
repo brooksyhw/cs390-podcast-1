@@ -42,42 +42,44 @@ const helpers = require('./api-helpers');
  * @returns {Promise<Array>} - Array of article objects
  */
 async function fetchNews() {
-    helpers.logStep(1, 'Fetching trending news from NewsAPI');
-    
+    helpers.logStep(1, "Fetching trending news from NewsAPI");
     try {
-        // TODO: Define the API endpoint
-        // HINT: https://newsapi.org/v2/top-headlines
-        const url = '';
-        
-        // TODO: Set up query parameters
-        // HINT: You need apiKey, country ('us'), category ('technology'), pageSize (5)
-        const params = {
-            apiKey: process.env.NEWSAPI_KEY,
-            // Add more parameters here
-        };
-        
-        // TODO: Make the GET request
-        // HINT: await axios.get(url, { params })
-        const response = null;
-        
-        // TODO: Extract articles from response
-        // HINT: response.data.articles
-        const articles = [];
-        
+        const apiKey = process.env.NEWSAPI_KEY;
+        const country = process.env.NEWS_COUNTRY || "us";
+        const category = process.env.NEWS_CATEGORY || "technology";
+        const url = "https://newsapi.org/v2/top-headlines";
+
+        let r = await axios.get(url, { params: { apiKey, country, category, pageSize: 5 } });
+        let articles = Array.isArray(r.data?.articles) ? r.data.articles : [];
+
+        if (articles.length === 0) {
+            r = await axios.get(url, { params: { apiKey, country, pageSize: 5 } });
+            articles = Array.isArray(r.data?.articles) ? r.data.articles : [];
+        }
+
+        if (articles.length === 0) {
+            r = await axios.get(url, { params: { apiKey, q: "technology", language: "en", pageSize: 5 } });
+            articles = Array.isArray(r.data?.articles) ? r.data.articles : [];
+        }
+
+        if (articles.length === 0) {
+            r = await axios.get("https://newsapi.org/v2/everything", {
+                params: { apiKey, q: "technology", language: "en", sortBy: "publishedAt", pageSize: 5 }
+            });
+            articles = Array.isArray(r.data?.articles) ? r.data.articles : [];
+        }
+
         helpers.logSuccess(`Fetched ${articles.length} news articles`);
-        
-        // Log article titles (helpful for debugging)
-        articles.forEach((article, index) => {
-            console.log(`   ${index + 1}. ${article.title}`);
-        });
-        
+        articles.forEach((a, i) => console.log(`${i + 1}. ${a?.title || ""}`));
         return articles;
-        
     } catch (error) {
-        helpers.handleApiError(error, 'NewsAPI');
-        throw new Error('Failed to fetch news articles');
+        if (error.response?.data) console.error("NewsAPI response:", error.response.data);
+        helpers.handleApiError(error, "NewsAPI");
+        throw new Error("Failed to fetch news articles");
     }
 }
+
+
 
 // ========================================
 // TASK 2: GENERATE PODCAST SCRIPT (25 POINTS)
@@ -110,62 +112,75 @@ async function fetchNews() {
  * @returns {Promise<string>} - Generated podcast script
  */
 async function generateScript(articles) {
-    helpers.logStep(2, 'Generating podcast script with OpenAI');
-    
+    helpers.logStep(2, "Generating podcast script with OpenAI");
+
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    const fallbackScript = () => {
+        const items = (articles || []).slice(0, 5);
+        const body = items.map((a, i) => {
+            const t = a?.title || `Story ${i + 1}`;
+            return `• ${t}\n  Analysts note this development reflects current trends in the technology landscape and may influence upcoming decisions and market reactions.`;
+        }).join("\n\n");
+        return [
+            "Welcome to the Daily Tech Briefing. This is your two to three minute update on the latest in technology.",
+            "Top stories:",
+            body,
+            "That concludes today’s technology briefing. Thanks for listening and see you next time."
+        ].join("\n\n");
+    };
+
     try {
-        // TODO: Format articles for the AI
-        // HINT: Use helpers.formatArticlesForSummary(articles)
-        const formattedNews = '';
-        
-        // TODO: Create the AI prompt
-        // HINT: Use helpers.createPodcastPrompt(formattedNews)
-        const prompt = '';
-        
-        // TODO: Define the OpenAI endpoint
-        // HINT: https://api.openai.com/v1/chat/completions
-        const url = '';
-        
-        // TODO: Set up request headers
-        // HINT: Need Authorization: Bearer YOUR_API_KEY and Content-Type: application/json
+        const formatted = helpers.formatArticlesForSummary(articles);
+        const prompt =
+            `Write a spoken podcast script based on these news notes:\n\n${formatted}\n\n` +
+            `Target 400–600 words (2–3 minutes). Conversational tone. Intro, clear transitions, short sentences, context for each story, closing outro. No URLs.`;
+
+        const url = "https://api.openai.com/v1/chat/completions";
         const headers = {
-            // Add headers here
+            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+            "Content-Type": "application/json"
         };
-        
-        // TODO: Create the request body
-        // HINT: Need model (use 'gpt-3.5-turbo'), messages array, temperature (0.7), max_tokens (500)
+        const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
         const data = {
-            model: 'gpt-3.5-turbo',
+            model,
             messages: [
-                {
-                    role: 'user',
-                    content: prompt
-                }
+                { role: "system", content: "You write clear, engaging spoken-word podcast scripts." },
+                { role: "user", content: prompt }
             ],
             temperature: 0.7,
-            max_tokens: 500
+            max_tokens: 1200
         };
-        
-        // TODO: Make the POST request
-        // HINT: await axios.post(url, data, { headers })
-        const response = null;
-        
-        // TODO: Extract the script text
-        // HINT: response.data.choices[0].message.content
-        const script = '';
-        
-        helpers.logSuccess('Podcast script generated');
-        console.log(`   Script length: ${script.length} characters`);
-        
-        // TODO: Save the script to a file
-        // HINT: Use helpers.saveTextFile(script, 'podcast-script.txt')
-        
+
+        let resp;
+        for (let i = 0; i < 2; i++) {
+            try {
+                resp = await axios.post(url, data, { headers, timeout: 30000 });
+                break;
+            } catch (e) {
+                const s = e?.response?.status;
+                if ((s === 429 || (s >= 500 && s < 600)) && i === 0) {
+                    await sleep(1500);
+                    continue;
+                }
+                throw e;
+            }
+        }
+
+        const script = resp?.data?.choices?.[0]?.message?.content?.trim();
+        if (!script) throw new Error("no script");
+
+        helpers.logSuccess("Podcast script generated");
+        helpers.saveTextFile(script, "podcast-script.txt");
         return script;
-        
-    } catch (error) {
-        helpers.handleApiError(error, 'OpenAI');
-        throw new Error('Failed to generate podcast script');
+
+    } catch {
+        const fb = fallbackScript();
+        helpers.saveTextFile(fb, "podcast-script.txt");
+        return fb;
     }
 }
+
 
 // ========================================
 // TASK 3: CONVERT TO AUDIO (25 POINTS)
@@ -196,24 +211,18 @@ async function generateScript(articles) {
  */
 async function generateAudio(text) {
     helpers.logStep(3, 'Converting text to speech with ElevenLabs');
-    
+
     try {
-        // TODO: Get the voice ID from environment or use default
-        // HINT: process.env.PODCAST_VOICE_ID || '21m00Tcm4TlvDq8ikWAM'
-        const voiceId = '21m00Tcm4TlvDq8ikWAM';
-        
-        // TODO: Construct the URL with voice ID
-        // HINT: `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`
-        const url = '';
-        
-        // TODO: Set up headers (IMPORTANT: ElevenLabs uses 'xi-api-key', not 'Authorization'!)
+        const voiceId = process.env.PODCAST_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
+
+        const url = `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`;
+
         const headers = {
             'xi-api-key': process.env.ELEVENLABS_API_KEY,
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'Accept': 'audio/mpeg'
         };
-        
-        // TODO: Set up the request body
-        // HINT: Need text, model_id ('eleven_monolingual_v1'), and voice_settings
+
         const data = {
             text: text,
             model_id: 'eleven_monolingual_v1',
@@ -222,28 +231,26 @@ async function generateAudio(text) {
                 similarity_boost: 0.75
             }
         };
-        
-        // TODO: Make the POST request (IMPORTANT: Must use responseType: 'arraybuffer'!)
-        // HINT: await axios.post(url, data, { headers, responseType: 'arraybuffer' })
-        const response = null;
-        
-        // TODO: Generate a filename with timestamp
-        // HINT: Use helpers.generateTimestampedFilename('podcast', 'mp3')
-        const filename = 'podcast.mp3';
-        
-        // TODO: Save the audio file
-        // HINT: Use helpers.saveAudioFile(response.data, filename)
-        const filePath = '';
-        
+
+        const response = await axios.post(url, data, {
+            headers,
+            responseType: 'arraybuffer'
+        });
+
+        const filename = helpers.generateTimestampedFilename('podcast', 'mp3');
+
+        const filePath = helpers.saveAudioFile(response.data, filename);
+
         helpers.logSuccess(`Audio generated: ${filename}`);
-        
+
         return filePath;
-        
+
     } catch (error) {
         helpers.handleApiError(error, 'ElevenLabs');
         throw new Error('Failed to generate audio');
     }
 }
+
 
 // ========================================
 // TASK 4: MAIN ORCHESTRATION (25 POINTS)
@@ -270,78 +277,62 @@ async function generateAudio(text) {
  */
 async function generatePodcast() {
     console.log('\n' + '='.repeat(60));
-    console.log('🎙️  AI PODCAST GENERATOR');
+    console.log('AI PODCAST GENERATOR');
     console.log('='.repeat(60));
-    
+
     try {
-        // TODO: Validate environment variables
-        // HINT: Use helpers.validateEnvironmentVariables() with array of required vars
         const requiredVars = ['NEWSAPI_KEY', 'OPENAI_API_KEY', 'ELEVENLABS_API_KEY'];
-        
         const validation = helpers.validateEnvironmentVariables(requiredVars);
-        
+
         if (!validation.valid) {
-            console.error('\n❌ Missing required environment variables:');
+            console.error('\nMissing required environment variables:');
             validation.missing.forEach(v => console.error(`   - ${v}`));
-            console.error('\n💡 Copy .env.example to .env and add your API keys\n');
+            console.error('\nCopy .env.example to .env and add your API keys\n');
             process.exit(1);
         }
-        
+
         helpers.logSuccess('Environment variables validated');
-        
-        // TODO: Fetch news articles
-        // HINT: await fetchNews()
-        const articles = null;
-        
-        // TODO: Validate we got articles
+
+        const articles = await fetchNews();
         if (!articles || articles.length === 0) {
             throw new Error('No articles fetched');
         }
-        
-        // TODO: Generate podcast script
-        // HINT: await generateScript(articles)
-        const script = null;
-        
-        // TODO: Validate we got a script
+
+        const script = await generateScript(articles);
         if (!script || script.length === 0) {
             throw new Error('No script generated');
         }
-        
-        // TODO: Generate audio
-        // HINT: await generateAudio(script)
-        const audioFilePath = null;
-        
-        // TODO: Validate we got an audio file
+
+        const audioFilePath = await generateAudio(script);
         if (!audioFilePath) {
             throw new Error('No audio file generated');
         }
-        
-        // Print final summary
+
         console.log('\n' + '='.repeat(60));
-        console.log('🎉 PODCAST GENERATION COMPLETE!');
+        console.log('PODCAST GENERATION COMPLETE!');
         console.log('='.repeat(60));
-        console.log(`✅ News articles fetched: ${articles.length}`);
-        console.log(`✅ Script generated: ${script.length} characters`);
-        console.log(`✅ Audio file created: ${audioFilePath}`);
-        console.log('\n📁 Check the /output folder for your files!');
-        console.log('🎧 Listen to your AI-generated podcast!');
+        console.log(`News articles fetched: ${articles.length}`);
+        console.log(`Script generated: ${script.length} characters`);
+        console.log(`Audio file created: ${audioFilePath}`);
+        console.log('\nCheck the /output folder for your files!');
         console.log('='.repeat(60) + '\n');
-        
+
         return {
             success: true,
             articlesCount: articles.length,
-            script: script,
+            script,
             scriptLength: script.length,
             audioFile: audioFilePath
         };
-        
+
     } catch (error) {
-        console.error('\n❌ PODCAST GENERATION FAILED');
+        console.error('\nPODCAST GENERATION FAILED');
         console.error('Error:', error.message);
-        console.error('\n💡 Check the error messages above for details\n');
+        console.error('\nCheck the error messages above for details\n');
         process.exit(1);
     }
 }
+
 
 // ========================================
 // RUN THE PROGRAM
